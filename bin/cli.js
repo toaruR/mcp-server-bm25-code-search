@@ -45,7 +45,7 @@ function main() {
       });
     } catch (err) {
       console.error("[mcp-server-bm25-code-search] Error: Neither Python nor uvx could be found in PATH.");
-      console.error("Please install Python 3.9+ or uv (https://astral.sh/uv).");
+      console.error("Please install Python 3.10+ or uv (https://astral.sh/uv).");
       process.exit(1);
     }
   }
