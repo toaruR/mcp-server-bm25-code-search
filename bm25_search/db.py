@@ -108,8 +108,10 @@ def _require_fts5(conn: sqlite3.Connection) -> None:
     # The cheap check: try compiling a throwaway FTS5 statement.  FTS5 column
     # declarations take no type affinity, hence the bare column name below.
     try:
-        conn.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(_c)")
-        conn.execute("DROP TABLE _fts5_probe")
+        # temp schema: private to this connection, so concurrent processes
+        # opening the same DB never collide on the probe table.
+        conn.execute("CREATE VIRTUAL TABLE temp._fts5_probe USING fts5(_c)")
+        conn.execute("DROP TABLE temp._fts5_probe")
     except sqlite3.OperationalError as exc:  # pragma: no cover - build dependent
         raise RuntimeError(
             "This SQLite build does not support the FTS5 extension, which is "

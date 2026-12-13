@@ -26,9 +26,9 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import sqlite3
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
@@ -44,6 +44,10 @@ CHUNK_STRIDE = CHUNK_SIZE - CHUNK_OVERLAP
 
 #: Worktree-local index file (kept out of git; see spec 4.5.1/4.5.2).
 DB_FILENAME = ".bm25_index.db"
+
+#: How long a writer waits for another process's sync to finish (several MCP
+#: servers -- e.g. Claude Code and Codex -- may share one index).
+BUSY_TIMEOUT_MS = 30000
 
 #: Target extensions (verbatim from design spec 4.3.1).
 TARGET_EXTENSIONS: frozenset[str] = frozenset({
@@ -408,12 +412,51 @@ CREATE TABLE IF NOT EXISTS repo_state (
 """
 
 
+def _configure(conn: sqlite3.Connection) -> None:
+    """Make *conn* safe to share with other processes.
+
+    WAL lets searches read while another process syncs; the busy timeout makes
+    a second writer wait for the first instead of failing straight away.
+    """
+    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+    if conn.in_transaction:
+        return
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError:  # another process holds the DB; retry later
+        pass
+
+
+@contextmanager
+def _write_lock(conn: sqlite3.Connection):
+    """Run the block as one ``BEGIN IMMEDIATE`` transaction.
+
+    Nested use joins the transaction already open, so a whole sync commits
+    once and other processes never see (or interleave with) half of it.
+    """
+    owns = not conn.in_transaction
+    if owns:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        if owns:
+            conn.rollback()
+        raise
+    if owns:
+        conn.commit()
+
+
 def init_db(conn_or_path):
     """Create the v2 schema, delegating to ``bm25_search.db`` when available."""
+    if isinstance(conn_or_path, sqlite3.Connection):
+        conn = conn_or_path
+    else:
+        conn = sqlite3.connect(str(conn_or_path),
+                               timeout=BUSY_TIMEOUT_MS / 1000)
+    _configure(conn)
     if _init_db is not None:
-        return _init_db(conn_or_path)
-    conn = (sqlite3.connect(conn_or_path)
-            if not isinstance(conn_or_path, sqlite3.Connection) else conn_or_path)
+        return _init_db(conn)
     conn.executescript(_SCHEMA_SQL)
     conn.commit()
     return conn
@@ -433,12 +476,12 @@ def file_hash(path: str | os.PathLike) -> str:
 # ---------------------------------------------------------------------------
 
 def set_repo_state(conn: sqlite3.Connection, key: str, value: str) -> None:
-    conn.execute(
-        "INSERT INTO repo_state (key, value) VALUES (?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (key, value),
-    )
-    conn.commit()
+    with _write_lock(conn):
+        conn.execute(
+            "INSERT INTO repo_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
 
 
 def get_repo_state(conn: sqlite3.Connection, key: str) -> Optional[str]:
@@ -518,9 +561,9 @@ diff_files = git_diff_name_status
 
 def delete_file_chunks(conn: sqlite3.Connection, filepath: str) -> int:
     """Purge every chunk (and FTS row, via trigger) belonging to *filepath*."""
-    cur = conn.execute("DELETE FROM chunks WHERE filepath = ?", (filepath,))
-    conn.execute("DELETE FROM file_metadata WHERE filepath = ?", (filepath,))
-    conn.commit()
+    with _write_lock(conn):
+        cur = conn.execute("DELETE FROM chunks WHERE filepath = ?", (filepath,))
+        conn.execute("DELETE FROM file_metadata WHERE filepath = ?", (filepath,))
     return cur.rowcount
 
 
@@ -541,35 +584,37 @@ def index_file(conn: sqlite3.Connection,
     inserted; a missing file is purged and yields 0.
     """
     abs_path = Path(root) / filepath
-    delete_file_chunks(conn, filepath)
-    if not abs_path.is_file():
-        return 0
+    # Delete and re-insert in one transaction: committing in between let two
+    # processes re-indexing the same file both insert, duplicating its chunks.
+    with _write_lock(conn):
+        delete_file_chunks(conn, filepath)
+        if not abs_path.is_file():
+            return 0
 
-    text = abs_path.read_text(encoding="utf-8", errors="replace")
-    chunks = chunk_text(text, chunk_size, overlap)
-    path_tokens = pre_tokenize(filepath)
-    rows = [
-        (filepath, c["start_line"], c["end_line"], c["text"],
-         f"{path_tokens} {pre_tokenize(c['text'])}".strip())
-        for c in chunks
-    ]
-    if rows:
-        conn.executemany(
-            "INSERT INTO chunks (filepath, start_line, end_line, raw_snippet, "
-            "index_text) VALUES (?, ?, ?, ?, ?)",
-            rows,
-        )
-    try:
-        st = abs_path.stat()
-        conn.execute(
-            "INSERT INTO file_metadata (filepath, mtime, file_hash) "
-            "VALUES (?, ?, ?) ON CONFLICT(filepath) DO UPDATE SET "
-            "mtime=excluded.mtime, file_hash=excluded.file_hash",
-            (filepath, st.st_mtime, file_hash(abs_path)),
-        )
-    except OSError:  # pragma: no cover
-        pass
-    conn.commit()
+        text = abs_path.read_text(encoding="utf-8", errors="replace")
+        chunks = chunk_text(text, chunk_size, overlap)
+        path_tokens = pre_tokenize(filepath)
+        rows = [
+            (filepath, c["start_line"], c["end_line"], c["text"],
+             f"{path_tokens} {pre_tokenize(c['text'])}".strip())
+            for c in chunks
+        ]
+        if rows:
+            conn.executemany(
+                "INSERT INTO chunks (filepath, start_line, end_line, "
+                "raw_snippet, index_text) VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+        try:
+            st = abs_path.stat()
+            conn.execute(
+                "INSERT INTO file_metadata (filepath, mtime, file_hash) "
+                "VALUES (?, ?, ?) ON CONFLICT(filepath) DO UPDATE SET "
+                "mtime=excluded.mtime, file_hash=excluded.file_hash",
+                (filepath, st.st_mtime, file_hash(abs_path)),
+            )
+        except OSError:  # pragma: no cover
+            pass
     return len(rows)
 
 
@@ -622,7 +667,17 @@ def copy_index_from_parent(parent: str | os.PathLike,
     if src.resolve() == dst.resolve():
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
+    # The backup API includes pages still in the source's WAL file, which a
+    # plain file copy of the main DB would drop.
+    source = sqlite3.connect(str(src), timeout=BUSY_TIMEOUT_MS / 1000)
+    try:
+        target_conn = sqlite3.connect(str(dst), timeout=BUSY_TIMEOUT_MS / 1000)
+        try:
+            source.backup(target_conn)
+        finally:
+            target_conn.close()
+    finally:
+        source.close()
     return True
 
 
@@ -663,18 +718,19 @@ def build_index(root: str | os.PathLike = ".",
     own = conn is None
     if conn is None:
         conn = init_db(str(db_path or db_path_for(root)))
-    else:
+    elif not conn.in_transaction:
+        # Inside sync_index's lock the schema exists already, and init_db's
+        # executescript would COMMIT the open transaction, releasing the lock.
         init_db(conn)
 
     files = collect_files(root, extensions)
     total = 0
-    for rel in files:
-        total += index_file(conn, root, rel, chunk_size, overlap)
-
     head = get_head_commit(root)
-    if head:
-        set_last_commit_hash(conn, head)
-    conn.commit()
+    with _write_lock(conn):
+        for rel in files:
+            total += index_file(conn, root, rel, chunk_size, overlap)
+        if head:
+            set_last_commit_hash(conn, head)
 
     report = {
         "files": len(files),
@@ -711,6 +767,21 @@ def sync_index(root: str | os.PathLike = ".",
     else:
         init_db(conn)
 
+    # Read the index state under the write lock: a second MCP process syncing
+    # the same DB waits here, then sees the first one's result as up to date.
+    with _write_lock(conn):
+        report = _sync_locked(conn, root, extensions, chunk_size, overlap)
+    if own:
+        report["conn"] = conn
+    return report
+
+
+def _sync_locked(conn: sqlite3.Connection,
+                 root: str | os.PathLike,
+                 extensions: Optional[Iterable[str]],
+                 chunk_size: int,
+                 overlap: int) -> dict:
+    """Body of :func:`sync_index`; the caller holds the write lock."""
     head = get_head_commit(root)
     last = get_last_commit_hash(conn)
     known = indexed_files(conn)
@@ -721,8 +792,6 @@ def sync_index(root: str | os.PathLike = ".",
                           chunk_size=chunk_size, overlap=overlap)
         rep.setdefault("deleted", 0)
         rep.setdefault("updated", rep.get("indexed", 0))
-        if own:
-            rep["conn"] = conn
         return rep
 
     current = set(collect_files(root, extensions))
@@ -775,7 +844,6 @@ def sync_index(root: str | os.PathLike = ".",
 
     if head:
         set_last_commit_hash(conn, head)
-    conn.commit()
 
     report = {
         "deleted": len(deleted),
@@ -789,8 +857,6 @@ def sync_index(root: str | os.PathLike = ".",
         "branch_switched": bool(head and last and head != last),
         "full_build": False,
     }
-    if own:
-        report["conn"] = conn
     return report
 
 
