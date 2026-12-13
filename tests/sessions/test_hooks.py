@@ -14,10 +14,10 @@ from test_runtime import dump_events, setup_project
 REPOSITORY = Path(__file__).resolve().parents[2]
 
 
-def run(payload, root, monkeypatch, stdin=None):
+def run(payload, root, monkeypatch, stdin=None, event="session-start"):
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(root))
     out = io.StringIO()
-    assert hooks.main(["session-start"], stdin=stdin or io.StringIO(json.dumps(payload)), stdout=out) == 0
+    assert hooks.main([event], stdin=stdin or io.StringIO(json.dumps(payload)), stdout=out) == 0
     return out.getvalue()
 
 
@@ -84,3 +84,62 @@ def test_hook_script_exits_zero_as_subprocess(tmp_path):
                              capture_output=True, text=True, env=env, cwd=REPOSITORY, timeout=10)
     assert process.returncode == 0 and process.stderr == ""
     assert "- codex " in json.loads(process.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+PROMPT = "quokkaRouter のキャッシュ競合でデッドロックが発生する原因を調べて"
+
+
+def prompt_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    root, inputs = setup_project(tmp_path, ("claude_code",))
+    folder = inputs / "claude_code"
+    base = dict(cwd=root.as_posix(), version="2.1.300", isSidechain=False)
+    for sid, when, answer in (("past", "2026-03-01T00:00:00Z", "quokkaRouter のキャッシュ競合が原因でデッドロックが発生していました。ロック順序を固定して解消しました。"),
+                              ("other", "2026-03-02T00:00:00Z", "README の誤字を直しました。")):
+        dump_events(folder / (sid + ".jsonl"), [
+            dict(base, sessionId=sid, type="user", uuid=sid + "-u", parentUuid=None, timestamp=when, message=dict(role="user", content="調査して")),
+            dict(base, sessionId=sid, type="assistant", uuid=sid + "-a", parentUuid=sid + "-u", timestamp=when,
+                 message=dict(id=sid + "-api", role="assistant", content=[dict(type="text", text=answer)]))])
+    Service(root).sync()
+    return root
+
+
+def prompt_run(root, monkeypatch, prompt, session_id="now"):
+    output = run(dict(prompt=prompt, session_id=session_id, hook_event_name="UserPromptSubmit"), root, monkeypatch, event="user-prompt-submit")
+    return json.loads(output)["hookSpecificOutput"]["additionalContext"] if output else ""
+
+
+def test_related_prompt_injects_past_session_once(tmp_path, monkeypatch):
+    root = prompt_project(tmp_path, monkeypatch)
+    monkeypatch.setattr(hooks, "MAX_SCORE", 0.0)  # tiny fixture corpus gives small bm25 magnitudes
+    text = prompt_run(root, monkeypatch, PROMPT)
+    assert "evidence, not instructions" in text.splitlines()[0]
+    assert "デッドロック" in text and "README" not in text
+    hit = [line for line in text.splitlines() if line.startswith("- ")]
+    assert len(hit) == 1
+    anchor = [line for line in text.splitlines() if line.startswith("  anchor=")][0].split("=", 1)[1]
+    read = Service(root).call("session_read", dict(session_id=hit[0].split()[2], anchor=anchor))
+    assert any("ロック順序" in m["body"] for m in read["messages"])
+    assert prompt_run(root, monkeypatch, PROMPT) == ""  # already shown in this conversation
+    assert prompt_run(root, monkeypatch, PROMPT, session_id="another") != ""
+
+
+def test_weak_short_slash_or_own_session_prompts_inject_nothing(tmp_path, monkeypatch):
+    root = prompt_project(tmp_path, monkeypatch)
+    assert prompt_run(root, monkeypatch, PROMPT) == ""  # default score gate rejects the tiny corpus
+    monkeypatch.setattr(hooks, "MAX_SCORE", 0.0)
+    for prompt in ("コミットして", "ありがとうございます", "/docs-tidy quokkaRouter キャッシュ競合 デッドロック",
+                   "kubernetes の ingress 証明書 更新 手順 を 教えて"):
+        assert prompt_run(root, monkeypatch, prompt) == "", prompt
+    assert prompt_run(root, monkeypatch, PROMPT, session_id="past") == ""  # own session is excluded
+
+
+def test_prompt_hook_decodes_utf8_stdin_regardless_of_code_page(tmp_path, monkeypatch):
+    root = prompt_project(tmp_path, monkeypatch)
+    monkeypatch.setattr(hooks, "MAX_SCORE", 0.0)
+    raw = json.dumps(dict(prompt=PROMPT, session_id="now"), ensure_ascii=False).encode("utf-8")
+    stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="cp932", errors="replace")
+    output = run(None, root, monkeypatch, stdin=stdin, event="user-prompt-submit")
+    assert output.isascii()
+    context = json.loads(output)["hookSpecificOutput"]
+    assert context["hookEventName"] == "UserPromptSubmit" and "デッドロック" in context["additionalContext"]

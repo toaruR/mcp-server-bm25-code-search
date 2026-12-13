@@ -136,6 +136,26 @@ Claude Code での登録例（`.claude/` はGit管理外なので各環境で設
 ```
 
 ラッパーを置かない場合は `PYTHONPATH=<server-repository> python -m bm25_search.sessions.hooks session-start` を直接登録してもよい。
+
+### UserPromptSubmitフック（関連する過去セッションの自動注入）
+
+`python -m bm25_search.sessions.hooks user-prompt-submit` は、送信されたプロンプトでアーカイブを検索し、明らかに関連する過去セッションを最大2件だけ `additionalContext` に入れる。弱い一致や0件のときは何も出さない。
+1件ごとに agent / session_id / 時刻 / タイトル / 抜粋と、`session_read` にそのまま渡せる `anchor` を出す。
+
+判定（定数は `bm25_search/sessions/hooks.py` の先頭）:
+- クエリにはプロンプトの先頭600字から「意味のある語」だけを使う。英数字は3字以上の語、CJKはひらがなを含まない2-gram（漢字・カタカナ）。ひらがなを含む2-gramは助詞や活用（「して」「の同」）なので捨てる。
+- 語の重み（英数字の語=1、CJKの2-gram=0.5）の合計が3未満なら検索しない（「コミットして」「ありがとう」などは素通り）。`/` で始まるスラッシュコマンドも検索しない。
+- bm25スコアが -10 より弱いヒットは捨てる。スコアだけでは雑談でも高く出るので、さらにanchorが指す抜粋にクエリの重みの60%以上が含まれることを条件にする（長い計画書のように何でも書いてあるメッセージ全体では測らない）。
+- 自分のセッション（stdinの `session_id`）は除く。同じ会話で一度出したセッションは、一時ディレクトリの `bm25-session-recall/<hash>.json` に記録して二度は出さない。
+
+実データ（本リポジトリのアーカイブ）で1回あたり約0.6秒。DBは読み取りのみで、同期はしない。
+
+```json
+{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "timeout": 10,
+  "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_recall_prompt.py\""}]}]}}
+```
+
+フックのstdinはバイト列として読み、UTF-8でデコードする。Windowsでパイプのstdinをテキストで読むとANSIコードページ（cp932）で解釈され、日本語のプロンプトが化けて検索が0件になる。
 共通skillは `skills/session-recall/SKILL.md`。クライアントのskill導入とMCP接続は別々に確認する。
 
 ## 設定と保守
