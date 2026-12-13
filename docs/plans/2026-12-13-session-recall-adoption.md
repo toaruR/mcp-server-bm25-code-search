@@ -10,7 +10,7 @@ session_search / session_read / session_sync は動くが、エージェント�
 
 今回やるのは 1〜3。4〜7 は計画だけ書いておく。
 
-**進捗**: 1〜3 実装済み（`.mcp.json` は本リポジトリ起動に戻した）。テストは `tests/sessions/test_session_auto_sync.py`（`tests/test_auto_sync.py` と名前が衝突するため改名）と `tests/sessions/test_hooks.py`。計画からの差分: フックは親が未取り込みの子セッションも表示する。initialize 応答にも instructions を含める。4 も実装済み（`hooks.py user-prompt-submit`。判定条件は guide を参照）。5〜7 は未着手。
+**進捗**: 1〜3 実装済み（`.mcp.json` は本リポジトリ起動に戻した）。テストは `tests/sessions/test_session_auto_sync.py`（`tests/test_auto_sync.py` と名前が衝突するため改名）と `tests/sessions/test_hooks.py`。計画からの差分: フックは親が未取り込みの子セッションも表示する。initialize 応答にも instructions を含める。4 も実装済み（`hooks.py user-prompt-submit`。判定条件は guide を参照）。5 も実装済み（`hooks.py post-tool-failure`。Bash の失敗は PostToolUse ではなく PostToolUseFailure で届く）。verification-promote との連携と 6〜7 は未着手。
 
 ## 0. 事前確認の結果
 

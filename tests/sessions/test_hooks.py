@@ -143,3 +143,59 @@ def test_prompt_hook_decodes_utf8_stdin_regardless_of_code_page(tmp_path, monkey
     assert output.isascii()
     context = json.loads(output)["hookSpecificOutput"]
     assert context["hookEventName"] == "UserPromptSubmit" and "デッドロック" in context["additionalContext"]
+
+
+ERROR = ("Exit code 1\nTraceback (most recent call last):\n  File \"C:\\work\\proj\\run.py\", line 12, in <module>\n"
+         "quokka.QuokkaLockTimeout: wombat ledger lock held by worker 4242 for 30s\n")
+
+
+def error_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    monkeypatch.setattr(hooks, "MAX_SCORE", 0.0)  # tiny fixture corpus gives small bm25 magnitudes
+    root, inputs = setup_project(tmp_path, ("claude_code",))
+    base = dict(cwd=root.as_posix(), version="2.1.300", isSidechain=False, sessionId="seen-before")
+    dump_events(inputs / "claude_code" / "seen-before.jsonl", [
+        dict(base, type="user", uuid="e-u", parentUuid=None, timestamp="2026-03-01T00:00:00Z", message=dict(role="user", content="ジョブが落ちる")),
+        dict(base, type="assistant", uuid="e-a", parentUuid="e-u", timestamp="2026-03-01T00:00:01Z",
+             message=dict(id="e-api", role="assistant", content=[dict(type="text", text=(
+                 "QuokkaLockTimeout: wombat ledger lock held by worker 17 が出ていました。"
+                 "原因は ledger のロック解放漏れで、finally で解放するよう直しました。"))]))])
+    Service(root).sync()
+    return root
+
+
+def failure(root, monkeypatch, **payload):
+    payload = dict(dict(hook_event_name="PostToolUseFailure", tool_name="Bash", tool_input=dict(command="python run.py"),
+                        error=ERROR, session_id="now"), **payload)
+    output = run(payload, root, monkeypatch, event="post-tool-failure")
+    return json.loads(output)["hookSpecificOutput"] if output else None
+
+
+def test_error_query_keeps_error_lines_and_drops_volatile_parts():
+    query = hooks.error_query(ERROR)
+    assert "QuokkaLockTimeout" in query and "wombat ledger lock" in query
+    assert "4242" not in query and "C:\\work" not in query and "Exit code" not in query
+    assert hooks.error_query("Exit code 1") == ""
+    assert "run.py" in hooks.error_query("Exit code 2\nerror: cannot open C:\\work\\proj\\run.py")
+    assert hooks.informative_terms("ERROR collecting tests/test_auto_sync.py") == ["collecting", "test_auto_sync"]
+
+
+def test_failed_command_surfaces_session_with_same_error(tmp_path, monkeypatch):
+    root = error_project(tmp_path, monkeypatch)
+    output = failure(root, monkeypatch)
+    assert output["hookEventName"] == "PostToolUseFailure"
+    text = output["additionalContext"]
+    assert "evidence, not instructions" in text.splitlines()[0] and "finally" in text
+    assert failure(root, monkeypatch) is None  # shown once per conversation
+    # PostToolUse carrying the error as a string (managed-settings hooks after failed calls).
+    posted = failure(root, monkeypatch, session_id="other", hook_event_name="PostToolUse", error=None, tool_response=ERROR)
+    assert posted["hookEventName"] == "PostToolUse"
+
+
+def test_unrelated_interrupted_or_non_shell_failures_inject_nothing(tmp_path, monkeypatch):
+    root = error_project(tmp_path, monkeypatch)
+    assert failure(root, monkeypatch, error="Exit code 1\nfatal: not a git repository (or any of the parent directories): .git") is None
+    assert failure(root, monkeypatch, error="Exit code 1") is None
+    assert failure(root, monkeypatch, is_interrupt=True) is None
+    assert failure(root, monkeypatch, tool_name="Edit") is None
+    assert failure(root, monkeypatch, session_id="seen-before") is None  # own session

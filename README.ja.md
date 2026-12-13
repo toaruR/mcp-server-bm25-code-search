@@ -219,7 +219,7 @@ python -m bm25_search.sessions.cli --root D:/path/to/my-project sync
 
 スキル [`skills/session-recall/SKILL.md`](skills/session-recall/SKILL.md) を読み込むと、エージェントは過去の判断・繰り返すエラー・引き継ぎ事項が必要な場面で `session_search` → `session_read` の順に呼び、出典メッセージで裏付けを取ります。Claude Code では `.claude/skills/session-recall/` に配置してください。
 
-Claude Code の新しいセッションを開いたときに直近のセッション（全エージェント）を表示するには、SessionStart フックに `python -m bm25_search.sessions.hooks session-start`（本リポジトリを `PYTHONPATH` に入れる）を登録します。同様に UserPromptSubmit フック `python -m bm25_search.sessions.hooks user-prompt-submit` は、プロンプトごとにアーカイブを検索し、明らかに関連する過去セッションを最大 2 件だけ差し込みます（弱い一致・短いプロンプト・スラッシュコマンドでは何も出しません）。どちらのフックもアーカイブは読み取り専用で開き、失敗時は何も出力しません。詳細は [docs/guides/session-recall.md](docs/guides/session-recall.md) を参照してください。
+Claude Code の新しいセッションを開いたときに直近のセッション（全エージェント）を表示するには、SessionStart フックに `python -m bm25_search.sessions.hooks session-start`（本リポジトリを `PYTHONPATH` に入れる）を登録します。同様に UserPromptSubmit フック `python -m bm25_search.sessions.hooks user-prompt-submit` は、プロンプトごとにアーカイブを検索し、明らかに関連する過去セッションを最大 2 件だけ差し込みます（弱い一致・短いプロンプト・スラッシュコマンドでは何も出しません）。PostToolUseFailure フック `python -m bm25_search.sessions.hooks post-tool-failure` は、失敗した Bash / PowerShell のエラー文で同じことを行い、同じエラーが出ていた過去セッションを示します。どのフックもアーカイブは読み取り専用で開き、失敗時は何も出力しません。詳細は [docs/guides/session-recall.md](docs/guides/session-recall.md) を参照してください。
 
 #### 💡 AI エージェントに `grep` 連打を抑止し BM25 検索を優先させる設定 (`AGENTS.md` / `CLAUDE.md`)
 

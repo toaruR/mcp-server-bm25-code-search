@@ -155,6 +155,20 @@ Claude Code での登録例（`.claude/` はGit管理外なので各環境で設
   "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_recall_prompt.py\""}]}]}}
 ```
 
+### PostToolUseFailureフック（同じエラーの過去事例）
+
+`python -m bm25_search.sessions.hooks post-tool-failure` は、失敗した Bash / PowerShell 呼び出しのエラー文でアーカイブを検索し、同じエラーが出ていた過去セッションを最大2件、ツール結果の隣に差し込む。どう直したかは `session_read` で確かめる前提で、見出しにもそう書く。
+
+- Claude Code では Bash の非ゼロ終了は `PostToolUse` ではなく `PostToolUseFailure` で届く（`error` は1行目が `Exit code N`、以降が stdout/stderr の混在）。managed settings 経由の `PostToolUse` が失敗時に `tool_response` を文字列で受ける場合も同じ処理をする。`is_interrupt` と Bash/PowerShell 以外は無視する。
+- クエリはエラーらしい行（error / exception / failed / not found / エラー など）の末尾4行。無ければ最後の2行。パスはファイル名だけ残し、16進・ハッシュ・数値は捨てる。`Exit code 1` だけで出力が無いときは何もしない。
+- `error` `traceback` `failed` `the` など、どのツール出力にも出る語は除外語にしている（プロンプト側にも効く）。`test_auto_sync` のような識別子があるときは分割語（`auto` `sync`）を重ねて数えない。
+- エラー文はプロンプトより語が詰まっているので、検索に必要な重みを2にしている（「No module named pytest」→ `python` `pytest`）。スコアと被覆率の条件はプロンプトと同じ。同じ会話で一度出したセッションは出さない（プロンプトと記録を共有）。
+
+```json
+{"hooks": {"PostToolUseFailure": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "timeout": 10,
+  "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_recall_error.py\""}]}]}}
+```
+
 フックのstdinはバイト列として読み、UTF-8でデコードする。Windowsでパイプのstdinをテキストで読むとANSIコードページ（cp932）で解釈され、日本語のプロンプトが化けて検索が0件になる。
 共通skillは `skills/session-recall/SKILL.md`。クライアントのskill導入とMCP接続は別々に確認する。
 
