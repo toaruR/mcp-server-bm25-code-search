@@ -45,7 +45,9 @@ mcp-server-bm25-code-search/
 ├── plugin.json            # Agent Plugins v1.0.0 マニフェスト
 ├── mcp.json               # Agent Plugins v1.0.0 MCP 設定
 ├── skills/                # Agent Skills (エージェント向け検索プロンプト・指針)
-│   └── bm25-search/
+│   ├── bm25-search/       # コード検索の指針
+│   │   └── SKILL.md
+│   └── session-recall/    # 過去セッション検索の指針 (--sessions 有効時)
 │       └── SKILL.md
 ├── bm25_search/
 │   ├── db.py              # SQLite FTS5 v2 スキーマ (chunks / code_fts / triggers)
@@ -111,6 +113,7 @@ python bm25_search/search.py "<検索クエリ>" --top-k 5 --format markdown --m
 | `--client-agent` | `agent=self` の解決先（`claude_code` / `codex` / `agy` / `cursor`）。Codex/agy では実行中セッションを検索結果から外す判定にも使う | なし |
 | `--knowledge` | 知見ツール（`knowledge_*`）も公開。`--sessions` 必須 | 無効 |
 | `--no-auto-sources` | 入力元が未登録のとき、既定の保存領域を自動で使う動作を無効化 | 無効（自動で使う） |
+| `--session-sync-stale-minutes` | `--sessions` 時、起動直後と、`session_search` でアーカイブが N 分より古いときに差分同期を自動で始める（`0` で無効） | `10` |
 
 > **💡 `--db` 指定時のプロジェクトルート自動認識:**  
 > `--db <パス>`（例: `--db /path/to/project/.bm25_index.db`）を指定し、`--root` を明示的に指定しなかった場合、**指定された DB ファイルの親ディレクトリがプロジェクトルートとして自動認識**されます。  
@@ -205,7 +208,7 @@ python bm25_search/search.py "<検索クエリ>" --top-k 5 --format markdown --m
 > **⚠️ ツール一覧に `search` しか出ない場合:**  
 > `--sessions` の付け忘れか、`bm25_search/sessions/` を含まない古いコピー・旧バージョンを起動しています。`args` のパスが最新のリポジトリを指しているか確認し、MCP を再接続してください。
 
-プロジェクトごとの入力元登録は不要です。`.bm25_sessions.json` に入力元が 1 件も無い間は、マシン上に実在する各製品の既定保存領域（`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity-*`、Cursor の `User` ディレクトリ）を自動で使います。最初に `session_sync`（`{"action":"start"}`）を 1 回呼んで取り込んでから検索してください。
+プロジェクトごとの入力元登録は不要です。`.bm25_sessions.json` に入力元が 1 件も無い間は、マシン上に実在する各製品の既定保存領域（`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity-*`、Cursor の `User` ディレクトリ）を自動で使います。サーバーは起動直後と、`session_search` でアーカイブが古いと判定したときにバックグラウンドで差分同期します（そのときの結果には `sync_started: true` と `sync_run_id` が付きます）。手動で `session_sync` を呼ぶ必要はありません。
 
 入力元を明示したい場合は CLI で登録します（登録すると既定は使われず、登録分だけが対象になります）。
 ```powershell
@@ -214,6 +217,9 @@ python -m bm25_search.sessions.cli --root D:/path/to/my-project sync
 ```
 他エージェントの登録や検索方法の詳細は [docs/guides/session-recall.md](docs/guides/session-recall.md) を参照してください。
 
+スキル [`skills/session-recall/SKILL.md`](skills/session-recall/SKILL.md) を読み込むと、エージェントは過去の判断・繰り返すエラー・引き継ぎ事項が必要な場面で `session_search` → `session_read` の順に呼び、出典メッセージで裏付けを取ります。Claude Code では `.claude/skills/session-recall/` に配置してください。
+
+Claude Code の新しいセッションを開いたときに直近のセッション（全エージェント）を表示するには、SessionStart フックに `python -m bm25_search.sessions.hooks session-start`（本リポジトリを `PYTHONPATH` に入れる）を登録します。アーカイブは読み取り専用で開き、失敗時は何も出力しません。詳細は [docs/guides/session-recall.md](docs/guides/session-recall.md) を参照してください。
 
 #### 💡 AI エージェントに `grep` 連打を抑止し BM25 検索を優先させる設定 (`AGENTS.md` / `CLAUDE.md`)
 

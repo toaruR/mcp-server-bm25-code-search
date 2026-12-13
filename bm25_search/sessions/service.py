@@ -1,21 +1,65 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import sqlite3
+import threading
+import time
 
 from .config import Config
 from .db import Database
 from .models import AGENTS, SessionError
 from . import search, sync
 
+# Project root -> monotonic time this process last started an automatic sync.
+# Other processes are deduplicated by sync.start's already_running check.
+_AUTO_STARTED = {}
+_AUTO_LOCK = threading.Lock()
+
 
 class Service:
-    def __init__(self, root=".", client_agent=None, knowledge=False, auto_sources=False):
+    def __init__(self, root=".", client_agent=None, knowledge=False, auto_sources=False, sync_stale_minutes=None):
         if client_agent is not None and client_agent not in AGENTS:
             raise SessionError("invalid_arguments")
         self.config = Config(root, auto_sources)
         self.client_agent = client_agent
         self.knowledge = knowledge
+        # None/0 disables automatic sync (CLI and tests keep explicit control).
+        self.sync_stale = sync_stale_minutes * 60 if sync_stale_minutes else None
+
+    def maybe_sync(self, force=False):
+        """Start a background import when the archive is stale; return its run_id or None.
+
+        Never raises and never waits for the import: a missing source, a busy
+        writer or a broken archive just means no automatic sync this time.
+        """
+        if not self.sync_stale:
+            return None
+        key = str(self.config.root)
+        with _AUTO_LOCK:
+            last = _AUTO_STARTED.get(key)
+            if last is not None and time.monotonic() - last < self.sync_stale:
+                return None
+        try:
+            sources = self.sources("all")
+            if not sources:
+                return None
+            if not force:
+                try:
+                    with Database(self.config.root) as db:
+                        latest = db.freshness([s.source_id for s in sources])["last_success_at"]
+                except SessionError as error:
+                    if error.code != "index_unavailable":
+                        return None
+                    latest = None
+                if latest and (datetime.now(timezone.utc) - datetime.fromisoformat(latest)).total_seconds() < self.sync_stale:
+                    return None
+            with _AUTO_LOCK:
+                _AUTO_STARTED[key] = time.monotonic()
+            result = sync.start(self.config, sources)
+        except (SessionError, sqlite3.Error, OSError, ValueError):
+            return None
+        return result.get("run_id") if result.get("status") in ("accepted", "already_running") else None
 
     def agent(self, value):
         if value == "self":
@@ -58,7 +102,16 @@ class Service:
                     raise SessionError("invalid_arguments")
                 args = dict(arguments)
                 args["agent"] = self.agent(args.get("agent", "all"))
-                return search.search(self.config, client_agent=self.client_agent, **args)
+                run_id = self.maybe_sync()
+                try:
+                    result = search.search(self.config, client_agent=self.client_agent, **args)
+                except SessionError as error:
+                    if error.code != "index_unavailable" or run_id is None:
+                        raise
+                    result = dict(status="index_unavailable", results=[])
+                if run_id is not None:
+                    result.update(sync_started=True, sync_run_id=run_id)
+                return result
             if name == "session_read":
                 if "session_id" not in arguments:
                     raise SessionError("invalid_arguments")

@@ -24,7 +24,7 @@ DB本体、`-wal`、`-shm`、ローカル設定、マイグレーションbackup
 ## 入力元の登録
 
 MCPサーバー（`--sessions`）は、入力元が1件も登録されていない間、実在する既定保存領域を自動で入力元として使う。
-プロジェクトごとの登録は不要で、`session_sync` を呼べば取り込まれる。`--no-auto-sources` で無効化できる。
+プロジェクトごとの登録は不要で、起動時の自動同期（後述）か `session_sync` で取り込まれる。`--no-auto-sources` で無効化できる。
 
 | source_id | agent | 既定パス |
 | --- | --- | --- |
@@ -111,7 +111,31 @@ Claude Codeは `claude_code`、agyは `agy`、Cursorは `cursor` に置き換え
 上の結果のrun_idを使い `{"action":"status","run_id":"<run-id>"}` で取得する。
 `accepted` は受付であり、完了ではない。完了状態はsucceeded/partial/failed/interrupted。
 サーバー終了後のbackground job継続は保証しない。切断後は状態を確認して再syncする。
-起動時や検索時に全履歴を自動importしない。
+
+### 自動同期
+
+`--sessions` のサーバーは起動直後にバックグラウンドで差分同期を1回始める（DBのオープンも別スレッドで行い、最初の応答を遅らせない）。
+`session_search` のときに対象sourceの `freshness.last_success_at` が `--session-sync-stale-minutes`（既定10分）より古い、または未取り込みなら同期を始め、検索はその時点のDBで即座に返す。
+その結果には `sync_started: true` と `sync_run_id` が付く。DBが無いときは `status: "index_unavailable"` に同じ2項目が付く。
+同じプロセスでは閾値の時間内に2回目を始めない。別プロセスとの重複は `already_running` で防ぐ（その場合は既存のrun_idを返す）。
+入力元が0件、書き込みロック中、設定不正のときは同期せず、検索結果にも何も付けない。`--session-sync-stale-minutes 0` で起動時・検索時とも無効になる。
+
+### SessionStartフック（直近セッションの表示）
+
+`python -m bm25_search.sessions.hooks session-start` は、stdinのフック入力を読み、このプロジェクトの直近3セッション（全エージェント）を Claude Code の `additionalContext` として出力する。
+1行ごとに agent / session_id（`session_read` にそのまま渡せる）/ 最終メッセージ時刻 / タイトル / 最後の人間の発言を出す。`<ide_opened_file>` などクライアントが挿入したタグやスキル本文は除く。
+自分のセッション（stdinの `session_id` と `CURRENT_SESSION_ENV` の値）と、親が取り込み済みの子セッションは出さない。
+DBは読み取り専用で開き、同期はしない。直前に終わったセッションは、MCPサーバーの自動同期が済むまで出ない。
+DBが無い・ロック中・例外・3秒超過のときは何も出さず exit 0。
+
+Claude Code での登録例（`.claude/` はGit管理外なので各環境で設定する。本体はパッケージ側、`.claude/hooks/session_recall_start.py` は呼ぶだけ）:
+
+```json
+{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "timeout": 10,
+  "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_recall_start.py\""}]}]}}
+```
+
+ラッパーを置かない場合は `PYTHONPATH=<server-repository> python -m bm25_search.sessions.hooks session-start` を直接登録してもよい。
 共通skillは `skills/session-recall/SKILL.md`。クライアントのskill導入とMCP接続は別々に確認する。
 
 ## 設定と保守

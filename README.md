@@ -47,7 +47,9 @@ mcp-server-bm25-code-search/
 ├── plugin.json            # Agent Plugins v1.0.0 manifest
 ├── mcp.json               # Agent Plugins v1.0.0 MCP configuration
 ├── skills/                # Agent Skills (agent search guidelines & prompt)
-│   └── bm25-search/
+│   ├── bm25-search/       # code search guidance
+│   │   └── SKILL.md
+│   └── session-recall/    # past-session search guidance (with --sessions)
 │       └── SKILL.md
 ├── bm25_search/
 │   ├── db.py              # SQLite FTS5 v2 schema (chunks / code_fts / triggers)
@@ -113,6 +115,7 @@ If arguments are omitted, the server automatically detects the current working d
 | `--client-agent` | Agent that `agent=self` resolves to (`claude_code` / `codex` / `agy` / `cursor`); also lets Codex/agy exclude their running session from results | None |
 | `--knowledge` | Also expose knowledge tools (`knowledge_*`); requires `--sessions` | Disabled |
 | `--no-auto-sources` | Do not fall back to the default session storage locations when no source is registered | Disabled (fallback active) |
+| `--session-sync-stale-minutes` | With `--sessions`, import new sessions at startup and whenever `session_search` finds the archive older than N minutes (`0` disables) | `10` |
 
 > **💡 Automatic Project Root Detection with `--db`:**  
 > When specifying `--db <path>` (e.g. `--db /path/to/project/.bm25_index.db`) without an explicit `--root`, **the parent directory of the DB file is automatically detected as the project root**.  
@@ -207,13 +210,17 @@ Session recall is a separate set of tools from code `search`. `session_search` /
 > **⚠️ Only `search` shows up in the tool list?**  
 > Either `--sessions` is missing, or the configured path points to an older copy/version without `bm25_search/sessions/`. Check that `args` points to an up-to-date checkout, then reconnect the MCP server.
 
-No per-project source registration is needed: while `.bm25_sessions.json` has no sources, the server uses each product's default storage location that exists on the machine (`~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/antigravity-*`, Cursor's `User` directory). Call `session_sync` (`{"action":"start"}`) once to import, then search.
+No per-project source registration is needed: while `.bm25_sessions.json` has no sources, the server uses each product's default storage location that exists on the machine (`~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/antigravity-*`, Cursor's `User` directory). The server imports new sessions in the background at startup and again when `session_search` finds the archive stale (the result then carries `sync_started: true` and `sync_run_id`), so no manual `session_sync` is needed.
 To pin sources explicitly instead, register them with the CLI (registered sources replace the defaults):
 ```bash
 python -m bm25_search.sessions.cli --root /path/to/my-project source add claude-local --agent claude_code --path ~/.claude/projects
 python -m bm25_search.sessions.cli --root /path/to/my-project sync
 ```
 See [docs/guides/session-recall.md](docs/guides/session-recall.md) for other agents and search usage.
+
+The [`skills/session-recall/SKILL.md`](skills/session-recall/SKILL.md) skill tells agents to call `session_search` then `session_read` when earlier decisions, recurring errors, or handoff context may help, and to verify claims against the archived source messages. For Claude Code, place it in `.claude/skills/session-recall/`.
+
+To show the latest sessions (all agents) at the start of every Claude Code session, register the SessionStart hook `python -m bm25_search.sessions.hooks session-start` (with this repository on `PYTHONPATH`). It reads the archive read-only and prints nothing on any failure. See [docs/guides/session-recall.md](docs/guides/session-recall.md).
 
 #### 💡 Agent Instruction Guideline (`AGENTS.md` / `CLAUDE.md`)
 
