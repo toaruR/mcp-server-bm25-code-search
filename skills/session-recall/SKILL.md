@@ -23,6 +23,6 @@ Claude Code treats MCP tools as deferred tools. If the schemas are not yet loade
 - Check freshness and partial/unsupported diagnostics before interpreting zero results. `session_sync` starts a background job from registered sources; poll its `run_id` with `action=status`.
 - Thinking, retrieved-context output and unrelated projects are excluded. Missing or truncated evidence is not complete history.
 
-If the tools are absent, the server needs `--sessions --root <project-root>` and explicit source registration; use the repository's [setup guide](../../docs/session-recall.md). Do not modify global client settings merely because this skill is loaded.
+If the tools are absent, the server needs `--sessions --root <project-root>` and explicit source registration; use the repository's [setup guide](../../docs/guides/session-recall.md). Do not modify global client settings merely because this skill is loaded.
 
 When optional `knowledge_*` tools are present, use them for explicit evidence-backed records. Include applicability and source anchors, keep `verification` separate from acceptance, and do not promote a claim to `tested` from an assistant's assertion.
