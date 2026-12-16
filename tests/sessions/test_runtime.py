@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -228,6 +229,33 @@ def test_native_source_readonly_and_scope_for_read_and_status(tmp_path):
     with pytest.raises(SessionError, match="not_found_or_not_allowed"):
         restricted.call("session_read", dict(session_id=codex["session_id"]))
     assert all(r["source_agent"] == "claude_code" for r in restricted.call("session_search", dict(query="generation"))["results"])
+
+
+def test_creating_archive_waits_for_another_opener(tmp_path):
+    # The startup sync and the first session_sync request can create the archive
+    # at the same moment. SQLite skips busy_timeout for the WAL switch, so the
+    # loser used to fail at once with "database is locked" (reported as busy).
+    holder = sqlite3.connect(str(tmp_path / DB_NAME), isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(.3, holder.execute, ("ROLLBACK",))
+    release.start()
+    try:
+        with Database(tmp_path, create=True) as db:
+            assert db.connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    finally:
+        release.join()
+        holder.close()
+
+
+def test_concurrent_archive_creation_never_reports_locked(tmp_path):
+    def open_new(index):
+        root = tmp_path / str(index // 2)
+        root.mkdir(exist_ok=True)
+        with Database(root, create=True) as db:
+            return db.project_uid
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        uids = list(executor.map(open_new, range(100)))
+    assert all(uids[i] == uids[i + 1] for i in range(0, 100, 2))
 
 
 def test_two_writers_do_not_duplicate_sessions(tmp_path):

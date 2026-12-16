@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 import uuid
 
 from .config import DB_NAME
@@ -40,6 +41,31 @@ COMMIT;
 """
 
 
+# Matches the connection's busy_timeout below.
+BUSY_TIMEOUT = 5.0
+
+
+def enable_wal(connection, timeout=BUSY_TIMEOUT):
+    """Switch a new archive to WAL, waiting for other openers.
+
+    SQLite does not apply busy_timeout to the journal_mode change, so a second
+    thread or process creating the same archive (the startup sync racing the
+    first session_sync request, for example) fails at once with "database is
+    locked". Retry until the same timeout the rest of the archive uses.
+    """
+    deadline = time.monotonic() + timeout
+    delay = .01
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error).lower() and "busy" not in str(error).lower() or time.monotonic() >= deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, .2)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -54,7 +80,7 @@ class Database:
         self.path = self.root / DB_NAME
         if not create and not self.path.exists():
             raise SessionError("index_unavailable")
-        self.connection = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
+        self.connection = sqlite3.connect(str(self.path), timeout=BUSY_TIMEOUT, isolation_level=None)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA busy_timeout=5000")
@@ -66,7 +92,7 @@ class Database:
                 tables = self.connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                 if tables and self.connection.execute("PRAGMA user_version").fetchone()[0] == 0:
                     raise SessionError("migration_required")
-                self.connection.execute("PRAGMA journal_mode=WAL")
+                enable_wal(self.connection)
                 self.connection.executescript(SCHEMA)
             project = self.connection.execute("SELECT * FROM projects").fetchone()
             if project is None:
