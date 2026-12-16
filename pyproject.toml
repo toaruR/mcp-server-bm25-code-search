@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-server-bm25-code-search"
-version = "1.4.0"
+version = "1.4.1"
 description = "Fast, low-token BM25 code search MCP server backed by SQLite FTS5 for AI coding agents."
 readme = "README.md"
 requires-python = ">=3.10"
