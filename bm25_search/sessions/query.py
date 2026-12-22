@@ -24,6 +24,7 @@ import time
 from .config import DB_NAME
 from .db import Database
 from .models import SessionError
+from .adapters.base import timestamp
 from .search import allowed_sources, current_sessions, size
 
 MAX_SQL = 8192
@@ -99,13 +100,8 @@ def _cell(value, state):
     return value
 
 
-def query(config, sql, max_rows=50, max_bytes=16384, include_current=False, client_agent=None):
-    if not isinstance(sql, str) or not sql.strip() or len(sql) > MAX_SQL:
-        raise SessionError("invalid_arguments")
-    if type(max_rows) is not int or not 1 <= max_rows <= 500 or type(max_bytes) is not int or not 2048 <= max_bytes <= 65536:
-        raise SessionError("invalid_arguments")
-    if not isinstance(include_current, bool):
-        raise SessionError("invalid_arguments")
+def _execute(config, sql, params=(), max_rows=50, include_current=False, client_agent=None):
+    """Run one statement against the scoped views; returns (columns, rows, current, freshness) or a sql_error dict."""
     path = Path(config.root) / DB_NAME
     with Database(config.root) as db:  # validates schema/project; read-only use
         current = [] if include_current else current_sessions(db, client_agent)
@@ -132,7 +128,7 @@ def query(config, sql, max_rows=50, max_bytes=16384, include_current=False, clie
         deadline = time.monotonic() + TIME_LIMIT
         connection.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
         try:
-            cursor = connection.execute(sql)
+            cursor = connection.execute(sql, params)
             columns = [d[0] for d in cursor.description or []]
             rows = cursor.fetchmany(max_rows + 1)
         except sqlite3.Warning:
@@ -150,6 +146,31 @@ def query(config, sql, max_rows=50, max_bytes=16384, include_current=False, clie
             return dict(status="sql_error", message="not a query (SELECT/WITH required)", freshness=freshness)
     finally:
         connection.close()
+    return columns, rows, current, freshness
+
+
+def _fit(payload, key, max_bytes, on_drop):
+    while size(payload) > max_bytes and payload[key]:
+        payload[key].pop()
+        on_drop(payload)
+    if size(payload) > max_bytes:
+        payload["freshness"] = dict(last_success_at=payload["freshness"].get("last_success_at"))
+    if size(payload) > max_bytes:
+        raise SessionError("budget_too_small")
+    return payload
+
+
+def query(config, sql, max_rows=50, max_bytes=16384, include_current=False, client_agent=None):
+    if not isinstance(sql, str) or not sql.strip() or len(sql) > MAX_SQL:
+        raise SessionError("invalid_arguments")
+    if type(max_rows) is not int or not 1 <= max_rows <= 500 or type(max_bytes) is not int or not 2048 <= max_bytes <= 65536:
+        raise SessionError("invalid_arguments")
+    if not isinstance(include_current, bool):
+        raise SessionError("invalid_arguments")
+    result = _execute(config, sql, (), max_rows, include_current, client_agent)
+    if isinstance(result, dict):
+        return result
+    columns, rows, current, freshness = result
     state = dict(truncated_cells=0)
     more = len(rows) > max_rows
     rows = [[_cell(v, state) for v in row] for row in rows[:max_rows]]
@@ -157,12 +178,80 @@ def query(config, sql, max_rows=50, max_bytes=16384, include_current=False, clie
                    truncated_cells=state["truncated_cells"], freshness=freshness, warnings=[])
     if current:
         payload["warnings"].append("current_session_excluded")
-    while size(payload) > max_bytes and payload["rows"]:
-        payload["rows"].pop()
-        payload["row_count"] -= 1
-        payload["more_rows"] = True
-    if size(payload) > max_bytes:
-        payload["freshness"] = dict(last_success_at=freshness.get("last_success_at"))
-    if size(payload) > max_bytes:
-        raise SessionError("budget_too_small")
-    return payload
+
+    def dropped(p):
+        p["row_count"] -= 1
+        p["more_rows"] = True
+    return _fit(payload, "rows", max_bytes, dropped)
+
+
+LIST_DESCRIPTION = (
+    "List this project's archived sessions (all agents unless agent is set), newest activity first, with title, "
+    "start/last message time and message count. Use to see what was worked on in a period ('last week', 'yesterday "
+    "on Codex') or to pick a session to session_read; filter by since/until (last activity) and contains (case-insensitive text in the title or a user message). "
+    "Subagent/child sessions are hidden unless include_children. The calling session is excluded unless "
+    "include_current. Use session_query for anything this does not filter."
+)
+
+_LIST_SQL = """
+    SELECT session_id, agent, title, started_at, last_at, message_count, completeness, parent_id FROM sessions s
+    WHERE (? = 'all' OR agent = ?)
+      AND (? IS NULL OR last_at >= ?) AND (? IS NULL OR last_at < ?)
+      AND (? IS NULL OR instr(lower(title), lower(?)) > 0 OR EXISTS(SELECT 1 FROM messages m WHERE m.session_id = s.session_id
+           AND m.role = 'user' AND instr(lower(m.body), lower(?)) > 0))
+      AND (? OR parent_id IS NULL OR NOT EXISTS(SELECT 1 FROM sessions p WHERE p.source_id = s.source_id AND p.native_id = s.parent_id))
+    ORDER BY last_at IS NULL, last_at DESC, session_id
+    LIMIT ? OFFSET ?"""
+
+
+def list_sessions(config, agent="all", since=None, until=None, contains=None, include_children=False,
+                  limit=20, offset=0, include_current=False, max_bytes=16384, client_agent=None):
+    from .hooks import _strip
+    if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= 100000:
+        raise SessionError("invalid_arguments")
+    if type(max_bytes) is not int or not 2048 <= max_bytes <= 65536:
+        raise SessionError("invalid_arguments")
+    if not isinstance(include_children, bool) or not isinstance(include_current, bool):
+        raise SessionError("invalid_arguments")
+    if contains is not None and (not isinstance(contains, str) or not 1 <= len(contains) <= 200):
+        raise SessionError("invalid_arguments")
+    if since is not None and timestamp(since) is None or until is not None and timestamp(until) is None:
+        raise SessionError("invalid_arguments")
+    since, until = timestamp(since), timestamp(until)
+    if since and until and since >= until:
+        raise SessionError("invalid_arguments")
+    params = (agent, agent, since, since, until, until, contains, contains, contains, int(include_children), limit + 1, offset)
+    result = _execute(config, _LIST_SQL, params, limit, include_current, client_agent)
+    if isinstance(result, dict):
+        raise SessionError("index_unavailable")  # internal SQL; a failure here is not the caller's
+    columns, rows, current, freshness = result
+    sessions = []
+    for row in rows[:limit]:
+        item = dict(zip(columns, row))
+        item["title"] = _strip(item["title"])
+        if item["parent_id"] is None:
+            del item["parent_id"]
+        sessions.append(item)
+    untitled = [item["session_id"] for item in sessions if not item["title"]]
+    if untitled:
+        # Stored titles are often client wrappers; fall back to the first human-typed message.
+        found = _execute(config, "SELECT session_id, body FROM messages WHERE role='user' AND kind='message' AND session_id IN ("
+                         + ",".join("?" for _ in untitled) + ") ORDER BY session_id, ordinal", tuple(untitled), 5000, True)
+        typed = {}
+        for sid, body in ([] if isinstance(found, dict) else found[1]):
+            if sid not in typed and _strip(body):
+                typed[sid] = _strip(body)
+        for item in sessions:
+            item["title"] = item["title"] or typed.get(item["session_id"], "")
+    for item in sessions:
+        item["title"] = item["title"][:160]
+    more = len(rows) > limit
+    payload = dict(status="ok" if sessions else "zero_match", sessions=sessions, more=more,
+                   next_offset=offset + len(sessions) if more else None, freshness=freshness, warnings=[])
+    if current:
+        payload["warnings"].append("current_session_excluded")
+
+    def dropped(p):
+        p["more"] = True
+        p["next_offset"] = offset + len(p["sessions"])
+    return _fit(payload, "sessions", max_bytes, dropped)

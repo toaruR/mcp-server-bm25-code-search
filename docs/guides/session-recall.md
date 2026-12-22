@@ -102,12 +102,27 @@ Claude Codeは `claude_code`、agyは `agy`、Cursorは `cursor` に置き換え
 | --- | --- |
 | `session_search` | BM25検索、出典付き抜粋とanchor |
 | `session_read` | 周辺原文とページの続き |
+| `session_list` | セッション一覧（最終活動の新しい順）。agent / 期間 / 文字列で絞り込み、offsetでページ送り |
 | `session_query` | 読み取り専用SQL（SELECT/WITH 1文）。件数・時系列・横断の質問 |
 | `session_sync` | 登録sourceの非同期取り込み、run_idで状態取得 |
 
 ```json
 {"action":"start","agent":"all"}
 ```
+
+### session_list（セッション一覧）
+
+「先週何をしていたか」「昨日のCodexの作業」のように、期間やエージェントでセッションを見渡すときに使う。`session_query` と同じ読み取り専用ビューの上で動くので、範囲（`allowed_source_ids`）と呼び出し中セッションの除外も同じ。
+
+```json
+{"agent": "codex", "since": "2026-12-15T00:00:00+09:00", "contains": "migration", "limit": 20}
+```
+
+- 並びは最終メッセージ時刻の新しい順。`since`/`until` も最終メッセージ時刻で絞る。
+- `contains` はタイトルかユーザー発言に含まれる文字列（大文字小文字を区別しない）。
+- 返すのは session_id / agent / title / started_at / last_at / message_count / completeness（子セッションは parent_id も）。タイトルがクライアントの挿入タグやAGENTS.md本文だけのときは、最初の人間の発言に置き換える。
+- 親が取り込み済みの子セッション（サブエージェント）は `include_children` を付けたときだけ出す。
+- `more` が true なら `next_offset` を `offset` に渡して続きを取る。
 
 ### session_query（読み取り専用SQL）
 

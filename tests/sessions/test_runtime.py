@@ -283,7 +283,7 @@ def test_mcp_transport_and_legacy_catalogue(tmp_path):
     assert process.returncode == 0, process.stderr
     replies = [json.loads(line) for line in process.stdout.splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3]
-    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"search", "session_query", "session_search", "session_read", "session_sync"}
+    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"search", "session_list", "session_query", "session_search", "session_read", "session_sync"}
     assert replies[2]["result"]["structuredContent"]["results"]
     old = subprocess.run([sys.executable, "-m", "bm25_search.mcp_server", "--root", str(root)], input=json.dumps(commands[1]) + "\n", text=True, capture_output=True, cwd=Path(__file__).resolve().parents[2], timeout=20)
     assert [t["name"] for t in json.loads(old.stdout)["result"]["tools"]] == ["search"]

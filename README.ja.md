@@ -109,7 +109,7 @@ python bm25_search/search.py "<検索クエリ>" --top-k 5 --format markdown --m
 | `--db` | SQLite FTS5 インデックス DB ファイルパス | `<root>/.bm25_index.db` |
 | `--no-auto-sync` | ツール呼び出し時の自動インデックス同期を無効化 | 無効 (自動同期有効) |
 | `--stdio` | stdio JSON-RPC トランスポートループを実行 | 有効 |
-| `--sessions` | セッション検索ツール（`session_search` / `session_read` / `session_query` / `session_sync`）を追加公開 | 無効 (`search` のみ) |
+| `--sessions` | セッション検索ツール（`session_search` / `session_read` / `session_list` / `session_query` / `session_sync`）を追加公開 | 無効 (`search` のみ) |
 | `--client-agent` | `agent=self` の解決先（`claude_code` / `codex` / `agy` / `cursor`）。Codex/agy では実行中セッションを検索結果から外す判定にも使う | なし |
 | `--knowledge` | 知見ツール（`knowledge_*`）も公開。`--sessions` 必須 | 無効 |
 | `--no-auto-sources` | 入力元が未登録のとき、既定の保存領域を自動で使う動作を無効化 | 無効（自動で使う） |
@@ -185,7 +185,7 @@ python bm25_search/search.py "<検索クエリ>" --top-k 5 --format markdown --m
 ※ `--root` を指定しなくても親ディレクトリ `/path/to/my-project` が自動でプロジェクトルートとして認識され、インデックスの自動同期と検索が行われます。
 
 #### ⑤ セッション検索を有効化する場合
-コード検索の `search` とは別ツールです。`--sessions` を付けて起動したときだけ `session_search` / `session_read` / `session_query` / `session_sync` が追加されます。
+コード検索の `search` とは別ツールです。`--sessions` を付けて起動したときだけ `session_search` / `session_read` / `session_list` / `session_query` / `session_sync` が追加されます。
 ```json
 {
   "mcpServers": {
@@ -208,7 +208,7 @@ python bm25_search/search.py "<検索クエリ>" --top-k 5 --format markdown --m
 > **⚠️ ツール一覧に `search` しか出ない場合:**  
 > `--sessions` の付け忘れか、`bm25_search/sessions/` を含まない古いコピー・旧バージョンを起動しています。`args` のパスが最新のリポジトリを指しているか確認し、MCP を再接続してください。
 
-プロジェクトごとの入力元登録は不要です。`.bm25_sessions.json` に入力元が 1 件も無い間は、マシン上に実在する各製品の既定保存領域（`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity-*`、Cursor の `User` ディレクトリ）を自動で使います。サーバーは起動直後と、`session_search` でアーカイブが古いと判定したときにバックグラウンドで差分同期します（そのときの結果には `sync_started: true` と `sync_run_id` が付きます）。手動で `session_sync` を呼ぶ必要はありません。`session_query` は `sessions` / `messages` / `sources` ビューに対して読み取り専用の SQL（`SELECT` 1 文）を実行し、件数・時系列・セッションをまたぐ質問のように、順位付きの検索では答えにくい問いに使います。
+プロジェクトごとの入力元登録は不要です。`.bm25_sessions.json` に入力元が 1 件も無い間は、マシン上に実在する各製品の既定保存領域（`~/.claude/projects`、`~/.codex/sessions`、`~/.gemini/antigravity-*`、Cursor の `User` ディレクトリ）を自動で使います。サーバーは起動直後と、`session_search` でアーカイブが古いと判定したときにバックグラウンドで差分同期します（そのときの結果には `sync_started: true` と `sync_run_id` が付きます）。手動で `session_sync` を呼ぶ必要はありません。`session_list` は全エージェントのセッションを新しい順に一覧し、エージェント・期間・文字列で絞り込めます。`session_query` は `sessions` / `messages` / `sources` ビューに対して読み取り専用の SQL（`SELECT` 1 文）を実行し、件数・時系列・セッションをまたぐ質問のように、順位付きの検索では答えにくい問いに使います。
 
 入力元を明示したい場合は CLI で登録します（登録すると既定は使われず、登録分だけが対象になります）。
 ```powershell

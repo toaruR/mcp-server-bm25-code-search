@@ -72,7 +72,7 @@ _COMMAND = re.compile(r"<command-name>\s*/?([^<\s]+)\s*</command-name>")
 _TAGGED = re.compile(r"<([A-Za-z][\w-]*)[^>]*>.*?</\1>"
                      r"|<(?:ide_\w+|system-reminder|command-[\w-]+|local-command-[\w-]+)[^>]*>.*\Z", re.S)
 # User-role messages that the client generated rather than the person typed.
-_GENERATED = ("Base directory for this skill", "Caveat:", "[Request interrupted", "This session is being continued")
+_GENERATED = ("Base directory for this skill", "# AGENTS.md instructions", "Caveat:", "[Request interrupted", "This session is being continued")
 
 
 def _strip(text):
