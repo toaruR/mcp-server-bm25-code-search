@@ -13,7 +13,7 @@ def chunks(messages, title, tool_limit=2000):
                     occurred_at=max((p["occurred_at"] for p in parts if p["occurred_at"]), default=None))
 
     for message in messages:
-        if message["kind"] == "retrieved_context" or message["inherited"]:
+        if message["kind"] in ("retrieved_context", "injected_context") or message["inherited"]:
             continue
         body = message["body"]
         ranges = [(0, len(body))]

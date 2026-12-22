@@ -103,8 +103,9 @@ def fingerprint(artifact, maximum, cache=None):
         if "composerHeaders" in tables:
             content.update(repr(sorted(r[0] for r in connection.execute("SELECT workspaceId FROM composerHeaders WHERE composerId=?", (cid,)))).encode("utf-8"))
         prefix = "bubbleId:" + cid + ":"
-        rows = connection.execute("SELECT key,value FROM cursorDiskKV WHERE key=? OR (key>=? AND key<?) ORDER BY key",
-                                  ("composerData:" + cid, prefix, prefix[:-1] + ";"))
+        chunked = HEADER_CHUNK + cid + ":"
+        rows = connection.execute("SELECT key,value FROM cursorDiskKV WHERE key=? OR (key>=? AND key<?) OR (key>=? AND key<?) ORDER BY key",
+                                  ("composerData:" + cid, prefix, prefix[:-1] + ";", chunked, chunked[:-1] + ";"))
         for key, value in rows:
             data = value if isinstance(value, bytes) else str(value or "").encode("utf-8")
             total += len(data)
@@ -112,6 +113,30 @@ def fingerprint(artifact, maximum, cache=None):
                 raise SessionError("artifact_too_large")
             content.update(key.encode("utf-8") + b"\0" + data + b"\0")
     return digest(files, content.hexdigest())
+
+
+#: Composer format 18+ moves the ordered bubble index out of composerData into numbered chunks
+#: described by composerData.headerLog = {chunkCount, count, ...}. Scanning bubbleId:* instead
+#: would also pick up messages from discarded branches.
+HEADER_CHUNK = "composerConvHeaders:"
+
+
+def chunked_headers(connection, cid, log, diagnostics):
+    count, chunks = log.get("count"), log.get("chunkCount")
+    if type(count) is not int or type(chunks) is not int or not 0 <= chunks <= 100000:
+        diagnostics.append(dict(code="unsupported_header_log"))
+        return []
+    headers = []
+    for index in range(chunks):
+        row = connection.execute("SELECT value FROM cursorDiskKV WHERE key=?", ("%s%s:%06d" % (HEADER_CHUNK, cid, index),)).fetchone()
+        chunk = json.loads(row[0]) if row and row[0] else None
+        if not isinstance(chunk, list):
+            break
+        headers.extend(chunk)
+    if len(headers) != count:
+        diagnostics.append(dict(code="incomplete_cursor_headers"))
+        headers = headers[:count]
+    return headers
 
 
 def read(artifact, belongs=None):
@@ -148,6 +173,9 @@ def read(artifact, belongs=None):
         headers = composer.get("fullConversationHeadersOnly", [])
         if not isinstance(headers, list) or not isinstance(composer.get("conversation", []), list):
             return Session(cid, projects, [], diagnostics=[dict(code="unsupported_composer")], completeness="partial")
+        log = composer.get("headerLog")
+        if isinstance(log, dict):
+            headers = chunked_headers(connection, cid, log, diagnostics)
         if headers:
             for header in headers:
                 if not isinstance(header, dict) or not isinstance(header.get("bubbleId"), str):

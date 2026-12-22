@@ -30,8 +30,10 @@ def read(artifact, belongs=None):
         uid = event.get("uuid") or "line:" + str(line)
         stamp = timestamp(event.get("timestamp"))
         base = dict(line=line, uuid=str(uid))
+        # isMeta user records are client-generated (skill bodies, command caveats), not typed.
+        text_kind = "injected_context" if kind == "user" and event.get("isMeta") is True else "message"
         if isinstance(content, str):
-            messages.append(Message(str(uid), kind, content, stamp, locator=base))
+            messages.append(Message(str(uid), kind, content, stamp, text_kind, locator=base))
             continue
         if not isinstance(content, list):
             diagnostics.append(dict(code="unknown_content", line=line))
@@ -44,7 +46,7 @@ def read(artifact, belongs=None):
             locator = dict(base, block=index)
             bid = str(uid) + ":" + str(index)
             if btype == "text" and isinstance(block.get("text"), str):
-                messages.append(Message(bid, kind, block["text"], stamp, locator=locator))
+                messages.append(Message(bid, kind, block["text"], stamp, text_kind, locator=locator))
             elif btype == "tool_use":
                 cid = str(block.get("id", bid))
                 name = str(block.get("name", ""))

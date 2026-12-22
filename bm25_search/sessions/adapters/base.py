@@ -3,9 +3,12 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
 
 from ..identity import digest
 from ..models import Artifact, SessionError
@@ -23,10 +26,80 @@ def timestamp(value):
         return None
 
 
+#: Decompressed bytes read from one ``.zst`` artifact (its compressed size is capped separately).
+ZSTD_MAX_BYTES = 256 * 1024 * 1024
+
+
+@contextmanager
+def _zstd_stream(path):
+    try:
+        from compression import zstd  # Python 3.14+
+    except ImportError:
+        zstd = None
+    if zstd is not None:
+        with zstd.open(path, "rb") as stream:
+            yield stream
+        return
+    try:
+        import zstandard
+    except ImportError:
+        zstandard = None
+    if zstandard is not None:
+        with path.open("rb") as raw, zstandard.ZstdDecompressor().stream_reader(raw) as reader:
+            yield io.BufferedReader(reader)
+        return
+    executable = shutil.which("zstd")
+    if not executable:
+        raise SessionError("zstd_unavailable")
+    # stdin must not inherit the MCP pipe (see CLAUDE.md).
+    process = subprocess.Popen([executable, "-dcq", "--", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    finished = False
+    try:
+        yield process.stdout
+        finished = True
+    finally:
+        process.stdout.close()
+        if process.poll() is None:
+            process.kill()
+            finished = False
+        process.wait()
+    if finished and process.returncode != 0:
+        raise SessionError("zstd_failed")
+
+
+@contextmanager
+def open_log(path):
+    """Binary line stream of a JSONL log, decompressing ``*.zst`` (Codex compresses old rollouts)."""
+    path = Path(path)
+    if path.suffix != ".zst":
+        with path.open("rb") as stream:
+            yield stream
+        return
+    with _zstd_stream(path) as stream:
+        yield stream
+
+
+def first_record(path):
+    """First JSON object of a log, or None; reads one line only."""
+    with open_log(path) as stream:
+        raw = stream.readline(1024 * 1024)
+    try:
+        event = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return None
+    return event if isinstance(event, dict) else None
+
+
 def jsonl(path):
     diagnostics, records = [], []
-    with Path(path).open("rb") as stream:
+    compressed = Path(path).suffix == ".zst"
+    size = 0
+    with open_log(path) as stream:
         for line_number, raw in enumerate(stream, 1):
+            size += len(raw)
+            if compressed and size > ZSTD_MAX_BYTES:
+                raise SessionError("artifact_too_large")
             try:
                 event = json.loads(raw)
                 if not isinstance(event, dict):
@@ -46,13 +119,22 @@ def text_blocks(value, allowed=("text", "input_text", "output_text")):
     return ""
 
 
-def discover_jsonl(source):
+def discover_jsonl(source, compressed=False):
+    """Yield one artifact per log. With ``compressed``, ``x.jsonl.zst`` is keyed as ``x.jsonl``
+    so a rollout keeps its archive row when Codex compresses it; the plain file wins while both exist."""
     seen = set()
     for root in source.roots:
         path = Path(root)
-        candidates = [path] if path.is_file() else sorted(path.rglob("*.jsonl"))
+        if path.is_file():
+            candidates = [path]
+        else:
+            candidates = sorted(path.rglob("*.jsonl"))
+            if compressed:
+                candidates += sorted(path.rglob("*.jsonl.zst"))
         for candidate in candidates:
             key = str(candidate.resolve())
+            if key.endswith(".zst"):
+                key = key[:-4]
             if key not in seen:
                 seen.add(key)
                 yield Artifact(key, [candidate])

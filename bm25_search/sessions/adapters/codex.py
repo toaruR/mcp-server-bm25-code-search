@@ -1,10 +1,21 @@
 import json
 
-from .base import discover_jsonl as discover, is_recall, jsonl, text_blocks, timestamp
+from .base import discover_jsonl, first_record, is_recall, jsonl, text_blocks, timestamp
 from ..models import Message, Session
 
 
+def discover(source):
+    # Codex replaces old rollouts with rollout-*.jsonl.zst.
+    return discover_jsonl(source, compressed=True)
+
+
 def read(artifact, belongs=None):
+    head = first_record(artifact.paths[0])
+    if belongs and head and head.get("type") == "session_meta" and isinstance(head.get("payload"), dict):
+        # Most rollouts belong to other projects: decide from line 1 before decompressing the rest.
+        cwd = head["payload"].get("cwd")
+        if not belongs([cwd] if isinstance(cwd, str) else []):
+            return Session(str(head["payload"].get("id") or ""), [cwd] if isinstance(cwd, str) else [], [])
     records, diagnostics = jsonl(artifact.paths[0])
     meta = next((e.get("payload") for _, e in records if e.get("type") == "session_meta" and isinstance(e.get("payload"), dict)), {})
     native = meta.get("id") or meta.get("session_id") or ""
@@ -19,6 +30,11 @@ def read(artifact, belongs=None):
     messages, calls = [], {}
     parent = next((e.get("payload", {}).get("id") for _, e in records if e.get("type") == "session_meta" and isinstance(e.get("payload"), dict) and e["payload"].get("id") != native), None)
     started = timestamp(meta.get("timestamp"))
+    # A forked subagent first copies the parent's history with fresh timestamps; the copy ends at
+    # line `subagent_history_start_ordinal` (1-based, inclusive), observed on Codex 2026-09..12.
+    history_end = meta.get("subagent_history_start_ordinal")
+    if type(history_end) is not int or history_end < 0:
+        history_end = None
     for line, event in records:
         if event.get("type") != "response_item":
             continue
@@ -30,7 +46,10 @@ def read(artifact, belongs=None):
         uid = str(payload.get("id") or "line:" + str(line))
         locator = dict(line=line, item_id=uid)
         stamp = timestamp(event.get("timestamp"))
-        inherited = bool(parent and started and stamp and stamp < started)
+        if history_end is not None:
+            inherited = line <= history_end
+        else:
+            inherited = bool(parent and started and stamp and stamp < started)
         if kind == "message" and payload.get("role") in ("user", "assistant"):
             content = payload.get("content")
             text = text_blocks(content)

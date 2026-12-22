@@ -77,7 +77,7 @@ def reconcile_chunks(db, sid, messages, title, config):
 
 def save_session(db, source, artifact, parsed, normalized, fp, expected_generation, expected_revision, run_id=None):
     sid = session_uid(source, parsed.native_id)
-    title = parsed.title or next((m["body"] for m in normalized if m["role"] == "user"), parsed.native_id)
+    title = parsed.title or next((m["body"] for m in normalized if m["role"] == "user" and m["kind"] == "message" and not m["inherited"]), parsed.native_id)
     title = title[:160]
     revision = digest(title, [(m["uid"], m["body_hash"], m["role"], m["kind"], m["occurred_at"], m["call_id"], m["truncated"], m["redacted"], m["inherited"], m["locator"]) for m in normalized], parsed.diagnostics)
     connection = db.connection
@@ -113,6 +113,31 @@ def save_session(db, source, artifact, parsed, normalized, fp, expected_generati
     return "added" if not current else ("unchanged" if current[0] == revision else "updated")
 
 
+def migrate_injected(db, config):
+    """Once per archive: mark stored whole-message client text as injected_context.
+
+    Re-read sources get this from normalize(); this covers sessions whose logs are gone."""
+    from .normalize import INJECTED, injected_prefix
+    if db.connection.execute("SELECT 1 FROM schema_meta WHERE key='injected_v1'").fetchone():
+        return
+    with db.transaction():
+        for (sid,) in db.connection.execute("SELECT session_uid FROM sessions").fetchall():
+            rows = [dict(r) for r in db.connection.execute("SELECT * FROM messages WHERE session_uid=? ORDER BY ordinal", (sid,))]
+            changed = [r for r in rows if r["role"] == "user" and r["kind"] == "message" and injected_prefix(r["body"]) == len(r["body"])]
+            if not changed:
+                continue
+            for row in changed:
+                row["kind"] = INJECTED
+                db.connection.execute("UPDATE messages SET kind=? WHERE message_uid=?", (INJECTED, row["message_uid"]))
+            title = next((r["body"] for r in rows if r["role"] == "user" and r["kind"] == "message" and not r["inherited"]), None)
+            if title is not None:
+                db.connection.execute("UPDATE sessions SET title=? WHERE session_uid=?", (config.replace(title)[:160], sid))
+            title = db.connection.execute("SELECT title FROM sessions WHERE session_uid=?", (sid,)).fetchone()[0]
+            adapted = [dict(r, uid=r["message_uid"], locator=json.loads(r["locator"])) for r in rows]
+            reconcile_chunks(db, sid, adapted, title, config)
+        db.connection.execute("INSERT OR REPLACE INTO schema_meta VALUES('injected_v1','1')")
+
+
 def apply_policy(db, config):
     """Apply stricter redaction to archived text too, including missing sources."""
     previous = db.connection.execute("SELECT value FROM schema_meta WHERE key='policy'").fetchone()
@@ -144,6 +169,7 @@ def sync_sources(config, sources, run_id=None, verify=False):
     with Database(config.root, create=True) as db:
         db.config = config
         apply_policy(db, config)
+        migrate_injected(db, config)
         for source in sources:
             db.source(source)
             counts, diagnostics, seen = Counter(), [], set()
@@ -168,7 +194,8 @@ def sync_sources(config, sources, run_id=None, verify=False):
                                     row = db.connection.execute("SELECT revision FROM sessions WHERE session_uid=?", (previous["session_uid"],)).fetchone()
                                     expected_revision = row[0] if row else None
                                 raw_fp = measure(artifact, config.data.get("max_artifact_bytes", 64 * 1024 * 1024), None if verify else cache)
-                                fp = digest(raw_fp, config.policy_hash(), 2)
+                                # The trailing number is the parser version: bump it to re-read unchanged sources.
+                                fp = digest(raw_fp, config.policy_hash(), 3)
                                 if previous and previous["fingerprint"] == fp and previous["state"] == "present":
                                     counts["unchanged"] += 1
                                     old_session = db.connection.execute("SELECT completeness FROM sessions WHERE session_uid=?", (previous["session_uid"],)).fetchone()

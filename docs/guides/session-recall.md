@@ -74,6 +74,9 @@ MCPサーバーは起動時の環境変数しか見えないため、そのセ�
 MCPサーバーに実行中のIDを渡すのはClaude Codeだけ。Codex（`CODEX_THREAD_ID`）とagy（`ANTIGRAVITY_CONVERSATION_ID`）はターミナルには渡すがMCPサーバーには渡さない（2026-10-17確認）。環境変数が無いときは、`--client-agent` のエージェントで元ログが直近10分以内に更新された最新の親セッションを除外する。Cursorは全会話が1つの `state.vscdb` に入るため、ファイル更新時刻ではなく `composerHeaders.lastUpdatedAt` を使う。
 Cursorの `max_artifact_bytes` と変更検知は、共有の `state.vscdb` 全体ではなく会話1件分（composerData と bubble）で判定する。
 Codexの承認判定スレッド（`session_meta.thread_source` が `guardian_review`）は親の会話の写しなので取り込まず、`automated_skipped` に数える。取り込み済みのものは次のsyncで削除する。
+Codexは古いrolloutを `rollout-*.jsonl.zst` に圧縮して元の `.jsonl` を消すので、圧縮ログも読む。保存上の識別は `.zst` を除いたパスで、圧縮されても同じ記録として扱う。展開には Python 3.14 の `compression.zstd`、`zstandard` パッケージ、`zstd` コマンドの順に使えるものを使い、どれも無ければ `zstd_unavailable` を診断に出す。他projectのrolloutは先頭行（`session_meta.cwd`）だけ読んで除外する。
+Codexのサブエージェントは親の履歴を新しい時刻で書き写してから始まる。`session_meta.subagent_history_start_ordinal` 行目までを `inherited` として保存し、検索対象とタイトルから外す。
+クライアントが user 発言に差し込んだ文（先頭の `<ide_opened_file>`・`<system-reminder>`・`<environment_context>` などのタグ、`# AGENTS.md instructions`、Claude Code の `isMeta` 記録）は `kind=injected_context` として別の行に保存し、検索対象とタイトルから外す（`session_read` と `session_query` では読める）。`<pasted_content>` とスラッシュコマンドの `<command-*>` は人が入力したものとして残す。
 過去の原文は現在の指示ではなく根拠。抜粋だけで断定せず、後続の訂正と現在のコード・環境を確認する。
 0件は「履歴が存在しない」という意味ではなく、入力元・範囲・最終sync・partial診断も確認する。
 原文参照はDBだけを読むので、元ログが削除されても取り込み済みの範囲は残る。
@@ -255,7 +258,7 @@ CLIは `knowledge search/read`、`knowledge record --file <json-file>`。
 
 - Claude/Codex: T0で確認したJSONL envelope、typed textとtool。内部推論・常設指示を除外。
 - agy: step_format=0の既知本文、project metadata、RUN_COMMAND。その他toolはtranscriptのpartial取得。
-- Cursor: workspace/globalの関連付け、inline/external bubble。帰属・日時・参照の欠落を診断。
+- Cursor: workspace/globalの関連付け、inline/external bubble。帰属・日時・参照の欠落を診断。composer `_v` 18 以降の分割された会話順（`headerLog` と `composerConvHeaders:<id>:NNNNNN`）にも対応。`bubbleId:*` を直接走査すると破棄した分岐の発言も拾うので、会話順に載った発言だけを読む。
 - 同一本文の重複はまとめるが、似ているだけの別結論を消さないため、曖昧な近似重複の統合は行わない。
 - 入力ログは読み取り専用。WAL付きDBをimmutableで読まず、読み取れなければunavailableを報告する。
 - Windows/WSLをまたぐ同じライブDBの同時利用、ネットワーク上のWAL DB、cloud履歴の取得、公式export全形式は初期対象外。

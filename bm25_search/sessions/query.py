@@ -48,7 +48,7 @@ VIEWS = {
                m.redacted AS redacted, m.truncated AS truncated
         FROM {arc}.messages m JOIN {arc}.sessions s ON s.session_uid=m.session_uid JOIN {arc}.sources src ON src.source_id=s.source_id
         WHERE {scope}""",
-        "message_id, session_id, agent, ordinal, role (user|assistant|tool), kind (message|tool_call|tool_result|...), "
+        "message_id, session_id, agent, ordinal, role (user|assistant|tool), kind (message|tool_call|tool_result|retrieved_context|injected_context: client-inserted user text), "
         "body, occurred_at (ISO-8601 UTC), call_id, redacted, truncated"),
     # Also shadows the archive table of the same name: unqualified names fall
     # through temp and main to attached schemas.
