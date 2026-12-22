@@ -41,7 +41,7 @@ def test_interactive_stdio_sync_search_read_for_each_client_configuration(tmp_pa
         return result["structuredContent"]
     try:
         request("initialize", dict(protocolVersion="2024-11-05", capabilities={}, clientInfo=dict(name="synthetic-protocol-client", version="1")))
-        assert len(request("tools/list")["tools"]) == 4
+        assert len(request("tools/list")["tools"]) == 5
         started = call("session_sync", {})
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:

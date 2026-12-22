@@ -111,7 +111,7 @@ If arguments are omitted, the server automatically detects the current working d
 | `--db` | Path to SQLite FTS5 index DB file | `<root>/.bm25_index.db` |
 | `--no-auto-sync` | Disable automatic index synchronization on tool calls | Disabled (auto-sync active) |
 | `--stdio` | Run stdio JSON-RPC transport loop | Enabled |
-| `--sessions` | Also expose session recall tools (`session_search` / `session_read` / `session_sync`) | Disabled (`search` only) |
+| `--sessions` | Also expose session recall tools (`session_search` / `session_read` / `session_query` / `session_sync`) | Disabled (`search` only) |
 | `--client-agent` | Agent that `agent=self` resolves to (`claude_code` / `codex` / `agy` / `cursor`); also lets Codex/agy exclude their running session from results | None |
 | `--knowledge` | Also expose knowledge tools (`knowledge_*`); requires `--sessions` | Disabled |
 | `--no-auto-sources` | Do not fall back to the default session storage locations when no source is registered | Disabled (fallback active) |
@@ -187,7 +187,7 @@ If arguments are omitted, the server automatically detects the current working d
 *Note: The parent directory `/path/to/my-project` is automatically recognized as the project root for indexing and synchronization.*
 
 #### ⑤ Enabling Session Recall
-Session recall is a separate set of tools from code `search`. `session_search` / `session_read` / `session_sync` are added only when the server is started with `--sessions`.
+Session recall is a separate set of tools from code `search`. `session_search` / `session_read` / `session_query` / `session_sync` are added only when the server is started with `--sessions`.
 ```json
 {
   "mcpServers": {
@@ -210,7 +210,7 @@ Session recall is a separate set of tools from code `search`. `session_search` /
 > **⚠️ Only `search` shows up in the tool list?**  
 > Either `--sessions` is missing, or the configured path points to an older copy/version without `bm25_search/sessions/`. Check that `args` points to an up-to-date checkout, then reconnect the MCP server.
 
-No per-project source registration is needed: while `.bm25_sessions.json` has no sources, the server uses each product's default storage location that exists on the machine (`~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/antigravity-*`, Cursor's `User` directory). The server imports new sessions in the background at startup and again when `session_search` finds the archive stale (the result then carries `sync_started: true` and `sync_run_id`), so no manual `session_sync` is needed.
+No per-project source registration is needed: while `.bm25_sessions.json` has no sources, the server uses each product's default storage location that exists on the machine (`~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/antigravity-*`, Cursor's `User` directory). The server imports new sessions in the background at startup and again when `session_search` finds the archive stale (the result then carries `sync_started: true` and `sync_run_id`), so no manual `session_sync` is needed. `session_query` runs one read-only SQL `SELECT` over the `sessions` / `messages` / `sources` views for counts, timelines and cross-session questions that ranked search answers poorly.
 To pin sources explicitly instead, register them with the CLI (registered sources replace the defaults):
 ```bash
 python -m bm25_search.sessions.cli --root /path/to/my-project source add claude-local --agent claude_code --path ~/.claude/projects

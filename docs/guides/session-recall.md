@@ -102,11 +102,34 @@ Claude Codeは `claude_code`、agyは `agy`、Cursorは `cursor` に置き換え
 | --- | --- |
 | `session_search` | BM25検索、出典付き抜粋とanchor |
 | `session_read` | 周辺原文とページの続き |
+| `session_query` | 読み取り専用SQL（SELECT/WITH 1文）。件数・時系列・横断の質問 |
 | `session_sync` | 登録sourceの非同期取り込み、run_idで状態取得 |
 
 ```json
 {"action":"start","agent":"all"}
 ```
+
+### session_query（読み取り専用SQL）
+
+順位付きの全文検索では答えにくい問い（「先週Codexが失敗したコマンド」「このエラーが何セッションで出たか」「セッションごとの発言数」）を、エージェントが自分でSQLを書いて調べる。生のログを要約せずに残し、問い合わせ時にエージェントが掘る、という方針（[The Bitter Lesson for Agent Memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)）に沿う。
+
+見えるのは次の3ビューだけ。`allowed_source_ids` の範囲と、呼び出し中のセッションの除外（`include_current` で解除）は、ビューの中で済んでいる。
+
+| ビュー | 列 |
+| --- | --- |
+| `sessions` | session_id, agent, source_id, native_id, title, parent_id, completeness, imported_at, started_at, last_at, message_count |
+| `messages` | message_id, session_id, agent, ordinal, role, kind, body, occurred_at, call_id, redacted, truncated |
+| `sources` | source_id, agent, variant, capability, last_success_at |
+
+```json
+{"sql": "SELECT agent, count(*) FROM messages WHERE role='tool' AND body LIKE '%cp932%' GROUP BY agent", "max_rows": 50}
+```
+
+安全策:
+- アーカイブは `:memory:` 接続に `mode=ro` で、呼び出しごとにランダムなスキーマ名で ATTACH する。ビューはそのスキーマ名で元テーブルを読み、SQLにはその名前が見えない。
+- authorizer は SELECT、ビューの読み取り、そのスキーマ名経由の `sessions`/`sources`/`messages` の読み取り、関数（`load_extension` などは除く）だけを許す。PRAGMA・ATTACH・書き込み・`chunks` `artifacts` `sync_runs` などの読み取りは拒否される。
+- 1文だけ、SQLは8192字まで、行は `max_rows`（既定50、最大500）、セルは2000字、結果は `max_bytes`、実行は5秒まで。
+- SQLの誤りは `status:"sql_error"` と SQLite のメッセージで返すので、エージェントが直して再実行できる。古いアーカイブなら `session_search` と同じく自動同期を始める。
 
 上の結果のrun_idを使い `{"action":"status","run_id":"<run-id>"}` で取得する。
 `accepted` は受付であり、完了ではない。完了状態はsucceeded/partial/failed/interrupted。

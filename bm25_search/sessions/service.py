@@ -88,6 +88,7 @@ class Service:
             "session_search": {"query", "queries", "agent", "top_k", "since", "until", "max_bytes", "exclude_session_ids", "include_current"},
             "session_read": {"session_id", "anchor", "before", "after", "cursor", "max_bytes"},
             "session_sync": {"action", "agent", "source_id", "run_id"},
+            "session_query": {"sql", "max_rows", "max_bytes", "include_current"},
         }
         if name.startswith("knowledge_") and self.knowledge:
             from .knowledge import call
@@ -109,6 +110,15 @@ class Service:
                     if error.code != "index_unavailable" or run_id is None:
                         raise
                     result = dict(status="index_unavailable", results=[])
+                if run_id is not None:
+                    result.update(sync_started=True, sync_run_id=run_id)
+                return result
+            if name == "session_query":
+                if "sql" not in arguments:
+                    raise SessionError("invalid_arguments")
+                from .query import query
+                run_id = self.maybe_sync()
+                result = query(self.config, client_agent=self.client_agent, **arguments)
                 if run_id is not None:
                     result.update(sync_started=True, sync_run_id=run_id)
                 return result
