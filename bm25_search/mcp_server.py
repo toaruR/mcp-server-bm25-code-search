@@ -120,7 +120,7 @@ PROTOCOL_VERSION = "2026-07-28"
 #: Server identity advertised by ``server/discover``.
 SERVER_INFO = {
     "name": "bm25-code-search",
-    "version": "1.4.1",
+    "version": "1.5.0",
 }
 
 # ---------------------------------------------------------------------------
